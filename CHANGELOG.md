@@ -5,6 +5,7 @@
 - Documentation of the whole module in `docs/`, checked against the code.
 - Internal constants are no longer public.
 - 0.2.1: internal constants renamed; no change in behaviour.
+- 0.2.2: `p21.mod` says that the package needs Pinto21 1.1 or newer.
 
 ## 0.1
 
