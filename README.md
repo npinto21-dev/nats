@@ -4,7 +4,7 @@ NATS client for Pinto21, with JetStream: stored messages, at-least-once delivery
 automatic reconnection and a dead letter queue.
 
 ```p21
-use p21@OWNER/nats@v0
+use p21@npinto21-dev/nats@v0
 
 func main() {
     bus := nats.Connect("nats://127.0.0.1:4222")
@@ -14,8 +14,7 @@ func main() {
 }
 ```
 
-`OWNER` is the GitHub account that hosts this repository. `p21c mod tidy .`
-downloads the package and pins its version.
+`p21c mod tidy .` downloads the package and pins its version.
 
 - [Getting started](docs/index.md)
 - [Full reference](docs/reference.md)

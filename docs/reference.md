@@ -17,12 +17,11 @@ one at least once. It does not depend on the `micro` framework: any Pinto21
 program can use it.
 
 Add the import, then run `p21c mod tidy .` to download the package and pin its
-version in `p21.lock`. `OWNER` is the GitHub account that hosts it. The server
-must run with JetStream enabled (`nats-server -js`).
+version in `p21.lock`. The server must run with JetStream enabled (`nats-server -js`).
 
 ```p21
 use p21.async
-use p21@OWNER/nats@v0
+use p21@npinto21-dev/nats@v0
 
 func main() {
     bus := nats.Connect("nats://127.0.0.1:4222")
