@@ -13,7 +13,7 @@
       "p21.crypto",
       "p21.encoding"
     ],
-    "interface": "a0518aa23e086ae3"
+    "interface": "69a3d1c4d8ed09ed"
   },
   "topics": [
     {
@@ -271,7 +271,8 @@
       "version": "0.2",
       "items": [
         "Documentation of the whole module in `docs/`, checked against the code.",
-        "Internal constants are no longer public."
+        "Internal constants are no longer public.",
+        "0.2.1: internal constants renamed; no change in behaviour."
       ]
     },
     {
