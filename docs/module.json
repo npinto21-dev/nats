@@ -1,0 +1,284 @@
+{
+  "schema": 1,
+  "module": {
+    "name": "nats",
+    "version": "0.2",
+    "imports": [
+      "p21.net",
+      "p21.tls",
+      "p21.json",
+      "p21.str",
+      "p21.bytes",
+      "p21.async",
+      "p21.crypto",
+      "p21.encoding"
+    ],
+    "interface": "a0518aa23e086ae3"
+  },
+  "topics": [
+    {
+      "id": "index",
+      "title": "Getting started",
+      "order": 1,
+      "sections": [
+        {
+          "title": "",
+          "body": "`nats` is a NATS client with JetStream, which stores messages and delivers each\none at least once. It does not depend on the `micro` framework: any Pinto21\nprogram can use it.\n\nAdd the import, then run `p21c mod tidy .` to download the package and pin its\nversion in `p21.lock`. `OWNER` is the GitHub account that hosts it. The server\nmust run with JetStream enabled (`nats-server -js`).\n\n```p21\nuse p21.async\nuse p21@OWNER/nats@v0\n\nfunc main() {\n    bus := nats.Connect(\"nats://127.0.0.1:4222\")\n    bus.Stream(\"ORDERS\", [\"orders.>\"])\n    bus.Subscribe(\"orders.created\", \"billing\", 30000, 5, 8,\n        func(subject: string, headers: map[string]string, data: u8[], attempt: int) : int {\n            @\"received %1\", data#string\n            return nats.ACK\n        })\n    bus.Publish(\"orders.created\", \"order-1\", {}, \"{\\\"id\\\":1}\"#u8[])\n    async.Sleep(1000)\n    bus.Close()\n}\n```\n\nErrors have the kind `nats`, or `timeout` when the server does not answer in time.",
+          "symbols": []
+        }
+      ]
+    },
+    {
+      "id": "connection",
+      "title": "Connection",
+      "order": 2,
+      "sections": [
+        {
+          "title": "",
+          "body": "One connection serves the whole program and can be used from many tasks at once.\nWhen it drops, it reconnects by itself, waiting from 100 ms up to about 13 seconds\nbetween attempts, and receives again. While it is down, `Publish` and `Request`\nfail with the kind `nats`.",
+          "symbols": []
+        },
+        {
+          "title": "Connect",
+          "body": "Connects and authenticates. It tries the addresses in order and fails when none\nanswers within 5 seconds.\n\n- `urls` — one address, or several of the same cluster separated by commas.\n\n| Address | Meaning |\n|---|---|\n| `nats://host:4222` | plain, or TLS when the server requires it |\n| `tls://host:4222` | always TLS, with the certificate verified |\n| `nats://user:password@host:4222` | user and password |\n| `nats://token@host:4222` | token |\n\nNKEY, JWT and client certificates are not supported.\n\n```p21\nother := nats.Connect(\"nats://a.example.com:4222,nats://b.example.com:4222\")\nother.Close()\n```",
+          "symbols": [
+            "Connect"
+          ]
+        },
+        {
+          "title": "Conn",
+          "body": "The connection.\n\n- `Log` — receives the text of each connection problem. It writes to standard error unless replaced.\n\n```p21\nbus.Log = func(text: string) { @\"broker: %text\" }\n```",
+          "symbols": [
+            "Conn"
+          ]
+        },
+        {
+          "title": "Conn.Ready",
+          "body": "Tells whether the connection is up at this moment.\n\n```p21\nif (not bus.Ready()) { @\"reconnecting\" }\n```",
+          "symbols": [
+            "Conn.Ready"
+          ]
+        },
+        {
+          "title": "Conn.Close",
+          "body": "Stops receiving, waits for the handlers in progress and disconnects. A message that\narrives meanwhile is returned to the server, for another replica.",
+          "symbols": [
+            "Conn.Close"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "publishing",
+      "title": "Streams and publishing",
+      "order": 3,
+      "sections": [
+        {
+          "title": "",
+          "body": "A stream is where JetStream stores the messages of a set of subjects. A subject has\nparts separated by dots; `*` stands for one part and a final `>` for all the rest.",
+          "symbols": []
+        },
+        {
+          "title": "Conn.Stream",
+          "body": "Creates a stream, stored on disk, that discards repeated identifiers for 2 minutes.\nAn existing stream is left exactly as it is, so in production whoever runs NATS\ndecides its replicas and retention.\n\n- `name` — the stream name, usually in capitals.\n- `subjects` — the subjects it stores.\n\n```p21\nbus.Stream(\"ORDERS\", [\"orders.>\"])\n```",
+          "symbols": [
+            "Conn.Stream"
+          ]
+        },
+        {
+          "title": "Conn.Publish",
+          "body": "Publishes a message and returns once JetStream has stored it. It fails when no\nstream stores the subject. After a failure the message may or may not be stored:\npublish again with the same identifier, which never creates a second copy within\nthe 2 minutes.\n\n- `subject` — the subject, without wildcards.\n- `id` — a unique identifier, or `\"\"` to never discard repetitions.\n- `headers` — extra headers, or `{}`.\n- `data` — the body.\n\n```p21\nbody := json.Object()\nbody.Set(\"id\", json.Int(1))\n_, err := bus.Publish(\"orders.created\", \"order-1\", {}, json.Stringify(body)#u8[])\nif (err != null) { @\"not confirmed: %1\", err.message }\n```",
+          "symbols": [
+            "Conn.Publish"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "subscribing",
+      "title": "Receiving messages",
+      "order": 4,
+      "sections": [
+        {
+          "title": "",
+          "body": "Subscribers with the same group name share the messages, so adding replicas adds\ncapacity. Different groups each receive every message.\n\nDelivery is at least once: save the message identifier with your data, and skip one\nalready saved. Its header is `nats-msg-id`; header names arrive in lower case.\n\nA message goes to the subject `dlq.<subject>`, in the stream `DLQ`, when the handler\ngives up on it or after the last delivery. Nothing reads it for you.",
+          "symbols": []
+        },
+        {
+          "title": "Conn.Subscribe",
+          "body": "Receives the messages of a subject, including those already stored, and returns at\nonce. A stream must already store the subject.\n\n- `subject` — the subject, which may have wildcards.\n- `durable` — the group name. JetStream remembers its position across restarts.\n- `ackWaitMs` — how long the server waits for an answer before delivering again. Make it longer than the slowest handler.\n- `maxDeliver` — how many deliveries before the message goes to the `dlq`.\n- `workers` — how many messages to handle at the same time.\n- `h` — the handler. It receives the subject, the headers, the body and the delivery number, starting at 1, and returns `ACK`, `RETRY` or `DROP`. A panic counts as `RETRY`.\n\n```p21\nbus.Subscribe(\"orders.*\", \"billing\", 30000, 5, 8,\n    func(subject: string, headers: map[string]string, data: u8[], attempt: int) : int {\n        order, err := json.Parse(data#string)\n        if (err != null) { return nats.DROP }\n        if (order.Get(\"id\").Int() == 0) { return nats.RETRY }\n        return nats.ACK\n    })\n```",
+          "symbols": [
+            "Conn.Subscribe"
+          ]
+        },
+        {
+          "title": "ACK, RETRY, DROP",
+          "body": "What a handler returns.\n\n| Constant | Value | Effect |\n|---|---|---|\n| `ACK` | 0 | the message was handled |\n| `RETRY` | 1 | deliver it again after 1, 2, 4... seconds, up to a minute |\n| `DROP` | 2 | do not repeat it; send it to the `dlq` |",
+          "symbols": [
+            "ACK",
+            "RETRY",
+            "DROP"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "requests",
+      "title": "Request and reply",
+      "order": 5,
+      "sections": [
+        {
+          "title": "",
+          "body": "Plain NATS, without JetStream: a question to whoever is listening, with no storage\nand no second delivery.",
+          "symbols": []
+        },
+        {
+          "title": "Conn.Request",
+          "body": "Publishes a message and waits for one answer.\n\n- `subject` — the subject.\n- `headers` — extra headers, or `{}`.\n- `data` — the body.\n- `timeoutMs` — how long to wait. Then it fails with the kind `timeout`.\n\n```p21\nm, err := bus.Request(\"prices.get\", {}, \"pen\"#u8[], 1000)\nif (err != null) { error(err) }\nif (m.Status == 503) { error(\"nobody is listening\", \"unavailable\") }\n@\"%1\", m.Data#string\n```",
+          "symbols": [
+            "Conn.Request"
+          ]
+        },
+        {
+          "title": "Msg",
+          "body": "An answer.\n\n- `Subject` — the subject it arrived on.\n- `Reply` — where to answer, or `\"\"`.\n- `Headers` — the headers, with names in lower case.\n- `Status` — 0 for a normal message, or a code from the server. 503 means that nobody listens on the subject.\n- `Data` — the body.",
+          "symbols": [
+            "Msg"
+          ]
+        }
+      ]
+    }
+  ],
+  "symbols": [
+    {
+      "name": "Msg",
+      "kind": "type",
+      "signature": "type Msg {\n    Subject: string\n    Reply: string\n    Headers: map[string]string\n    Status: int\n    Data: u8[]\n}",
+      "members": [
+        "Subject",
+        "Reply",
+        "Headers",
+        "Status",
+        "Data"
+      ],
+      "topic": "requests"
+    },
+    {
+      "name": "Conn",
+      "kind": "type",
+      "signature": "type Conn {\n    Log: func(string)\n}",
+      "members": [
+        "Log"
+      ],
+      "topic": "connection"
+    },
+    {
+      "name": "Connect",
+      "kind": "function",
+      "signature": "func Connect(urls: string) : *Conn",
+      "members": [
+        "urls"
+      ],
+      "topic": "connection"
+    },
+    {
+      "name": "Conn.Ready",
+      "kind": "method",
+      "signature": "func (*Conn) Ready() : bool",
+      "members": [],
+      "topic": "connection"
+    },
+    {
+      "name": "Conn.Request",
+      "kind": "method",
+      "signature": "func (*Conn) Request(subject: string, headers: map[string]string, data: u8[], timeoutMs: int) : Msg",
+      "members": [
+        "subject",
+        "headers",
+        "data",
+        "timeoutMs"
+      ],
+      "topic": "requests"
+    },
+    {
+      "name": "Conn.Stream",
+      "kind": "method",
+      "signature": "func (*Conn) Stream(name: string, subjects: string[])",
+      "members": [
+        "name",
+        "subjects"
+      ],
+      "topic": "publishing"
+    },
+    {
+      "name": "Conn.Publish",
+      "kind": "method",
+      "signature": "func (*Conn) Publish(subject: string, id: string, headers: map[string]string, data: u8[])",
+      "members": [
+        "subject",
+        "id",
+        "headers",
+        "data"
+      ],
+      "topic": "publishing"
+    },
+    {
+      "name": "Conn.Subscribe",
+      "kind": "method",
+      "signature": "func (*Conn) Subscribe(subject: string, durable: string, ackWaitMs: int, maxDeliver: int, workers: int, h: func(string, map[string]string, u8[], int) : int)",
+      "members": [
+        "subject",
+        "durable",
+        "ackWaitMs",
+        "maxDeliver",
+        "workers",
+        "h"
+      ],
+      "topic": "subscribing"
+    },
+    {
+      "name": "Conn.Close",
+      "kind": "method",
+      "signature": "func (*Conn) Close()",
+      "members": [],
+      "topic": "connection"
+    },
+    {
+      "name": "ACK",
+      "kind": "const",
+      "signature": "const ACK : int",
+      "members": [],
+      "topic": "subscribing"
+    },
+    {
+      "name": "RETRY",
+      "kind": "const",
+      "signature": "const RETRY : int",
+      "members": [],
+      "topic": "subscribing"
+    },
+    {
+      "name": "DROP",
+      "kind": "const",
+      "signature": "const DROP : int",
+      "members": [],
+      "topic": "subscribing"
+    }
+  ],
+  "settings": [],
+  "changes": [
+    {
+      "version": "0.2",
+      "items": [
+        "Documentation of the whole module in `docs/`, checked against the code.",
+        "Internal constants are no longer public."
+      ]
+    },
+    {
+      "version": "0.1",
+      "items": [
+        "First version as a separate package."
+      ]
+    }
+  ]
+}

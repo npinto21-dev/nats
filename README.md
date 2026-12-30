@@ -1,16 +1,22 @@
 # nats
 
-Cliente NATS com JetStream (entrega garantida) em Pinto21. Não depende da
-framework `micro`: serve qualquer programa.
+NATS client for Pinto21, with JetStream: stored messages, at-least-once delivery,
+automatic reconnection and a dead letter queue.
 
 ```p21
 use p21@OWNER/nats@v0
 
-bus := nats.Connect("nats://127.0.0.1:4222")
-bus.Stream("ORDERS", ["orders.>"])
+func main() {
+    bus := nats.Connect("nats://127.0.0.1:4222")
+    bus.Stream("ORDERS", ["orders.>"])
+    bus.Publish("orders.created", "order-1", {}, "{\"id\":1}"#u8[])
+    bus.Close()
+}
 ```
 
-`OWNER` é a conta do GitHub onde está este repositório. Depois de escrever o
-`use`: `p21c mod tidy .` descarrega a versão e fixa-a no `p21.lock`.
+`OWNER` is the GitHub account that hosts this repository. `p21c mod tidy .`
+downloads the package and pins its version.
 
-O teste está no repositório `p21-micro` (`tests/nats_test.p21`).
+- [Getting started](docs/index.md)
+- [Full reference](docs/reference.md)
+- [Changelog](CHANGELOG.md)

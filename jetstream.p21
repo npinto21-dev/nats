@@ -1,20 +1,18 @@
-package nats@0.1
+package nats@0.2
 
 use p21.json
 use p21.str
 use p21.async
 
-// ---- JetStream -----------------------------------------------------------------------------
+const ACK := 0
+const RETRY := 1
+const DROP := 2
 
-const ACK := 0                   // o que o handler de Subscribe devolve: tratada
-const RETRY := 1                 //   entregar outra vez, mais tarde
-const DROP := 2                  //   não vale a pena repetir: vai para dlq.<assunto>
-
-const API_MS := 5000
-const PULL_MS := 2000
+const api_ms := 5000
+const pull_ms := 2000
 
 func (c: *Conn) api(what: string, body: json.Value) : json.Value {
-    m, err := c.Request("$JS.API." + what, {}, json.Stringify(body)#u8[], API_MS)
+    m, err := c.Request("$JS.API." + what, {}, json.Stringify(body)#u8[], api_ms)
     if (err != null) { error(err) }
     if (m.Status == 503) { error("nats: JetStream is not enabled on the server", "nats") }
     v, jerr := json.Parse(m.Data#string)
@@ -33,8 +31,6 @@ func strings(list: string[]) : json.Value {
     return v
 }
 
-// Cria o stream que guarda estes assuntos. Se já existir fica como está: em
-// produção a configuração (réplicas, retenção) é de quem gere o NATS.
 func (c: *Conn) Stream(name: string, subjects: string[]) {
     _, err := c.api("STREAM.INFO." + name, json.Object())
     if (err == null) { return }
@@ -48,11 +44,10 @@ func (c: *Conn) Stream(name: string, subjects: string[]) {
     if (cerr != null) { error(cerr) }
 }
 
-// Publica e espera que o JetStream confirme que guardou a mensagem.
 func (c: *Conn) Publish(subject: string, id: string, headers: map[string]string, data: u8[]) {
     h := headers
     if (id != "") { h["Nats-Msg-Id"] = id }
-    m, err := c.Request(subject, h, data, API_MS)
+    m, err := c.Request(subject, h, data, api_ms)
     if (err != null) { error(err) }
     if (m.Status == 503) { error($"nats: no stream stores the subject %subject", "nats") }
     v, jerr := json.Parse(m.Data#string)
@@ -60,11 +55,6 @@ func (c: *Conn) Publish(subject: string, id: string, headers: map[string]string,
     if (v.Has("error")) { error("nats: " + v.Get("error").Get("description").Str(), "nats") }
 }
 
-// Entrega as mensagens de `subject` a h(assunto, cabeçalhos, dados, tentativa),
-// em `workers` tarefas. `durable` é o nome do grupo: as várias instâncias de um
-// serviço usam o mesmo e repartem as mensagens. Uma mensagem sem resposta ao
-// fim de ackWaitMs, ou com RETRY, é entregue de novo, até maxDeliver vezes;
-// depois, ou com DROP, vai para dlq.<assunto>.
 func (c: *Conn) Subscribe(subject: string, durable: string, ackWaitMs: int, maxDeliver: int, workers: int,
                           h: func(string, map[string]string, u8[], int) : int) {
     q := json.Object()
@@ -75,7 +65,6 @@ func (c: *Conn) Subscribe(subject: string, durable: string, ackWaitMs: int, maxD
     stream := r.Get("streams").At(0).Str()
     _, derr := c.Stream("DLQ", ["dlq.>"])
     if (derr != null) { error(derr) }
-    // um consumidor por grupo e assunto
     name := durable + "-" + str.Replace(str.Replace(str.Replace(subject, ".", "_"), "*", "any"), ">", "all")
     cfg := json.Object()
     cfg.Set("durable_name", json.Str(name))
@@ -83,7 +72,7 @@ func (c: *Conn) Subscribe(subject: string, durable: string, ackWaitMs: int, maxD
     cfg.Set("ack_policy", json.Str("explicit"))
     cfg.Set("deliver_policy", json.Str("all"))
     cfg.Set("ack_wait", json.Int(ackWaitMs * 1000000))
-    // uma entrega de folga: a última é nossa, para a pôr na dlq mesmo que um processo tenha morrido a meio
+    // Spare deliveries: the last one is ours, to reach the dlq even after a crash.
     cfg.Set("max_deliver", json.Int(maxDeliver + 5))
     o := json.Object()
     o.Set("stream_name", json.Str(stream))
@@ -95,28 +84,27 @@ func (c: *Conn) Subscribe(subject: string, durable: string, ackWaitMs: int, maxD
 }
 
 func (c: *Conn) pull(next: string, maxDeliver: int, h: func(string, map[string]string, u8[], int) : int) {
-    ask := $"{\"batch\":1,\"expires\":%1}", PULL_MS * 1000000
+    ask := $"{\"batch\":1,\"expires\":%1}", pull_ms * 1000000
     want := ask#u8[]
     sid := c.subscribe()
     while (not c.closing) {
-        m, err := c.ask(sid, c.subs[sid], next, {}, want, PULL_MS + 3000)
-        if (err != null) {                            // ligação em baixo: esperar que volte
+        m, err := c.ask(sid, c.subs[sid], next, {}, want, pull_ms + 3000)
+        if (err != null) {
             if (err.kind == "cancelled") { return }
             _, serr := async.Sleep(200)
             if (serr != null) { return }
             continue
         }
-        if (m.Status == 404 or m.Status == 408) { continue }        // nada de novo
+        if (m.Status == 404 or m.Status == 408) { continue }
         if (m.Status != 0 or m.Reply == "") {
             _, serr := async.Sleep(500)
             if (serr != null) { return }
             continue
         }
-        if (c.closing) {                              // chegou durante a paragem: que outra instância a trate já
+        if (c.closing) {
             c.pub(m.Reply, "", {}, "-NAK"#u8[]) else { }
             return
         }
-        // $JS.ACK.<stream>.<consumidor>.<entregas>... ou $JS.ACK.<domínio>.<conta>.<stream>...
         p := str.Split(m.Reply, ".")
         at := 4
         if (len(p) >= 11) { at = 6 }
@@ -130,7 +118,7 @@ func (c: *Conn) pull(next: string, maxDeliver: int, h: func(string, map[string]s
             r = RETRY
         }
         _, serr := c.settle(m, r, attempt, maxDeliver)
-        if (serr != null) {                           // sem confirmação volta a ser entregue
+        if (serr != null) {
             log := c.Log
             log($"nats: %m.Subject: %1", serr.message)
         }
@@ -139,7 +127,7 @@ func (c: *Conn) pull(next: string, maxDeliver: int, h: func(string, map[string]s
 
 func (c: *Conn) settle(m: Msg, r: int, attempt: int, maxDeliver: int) {
     answer := "+ACK"
-    if (r == RETRY and attempt < maxDeliver) {        // 1, 2, 4... segundos, até 1 minuto
+    if (r == RETRY and attempt < maxDeliver) {
         s := 1
         for (i := 1; i < attempt and s < 60; i++) { s = s * 2 }
         if (s > 60) { s = 60 }
@@ -148,14 +136,13 @@ func (c: *Conn) settle(m: Msg, r: int, attempt: int, maxDeliver: int) {
         h := m.Headers
         h.delete("nats-msg-id")
         _, err := c.Publish("dlq." + m.Subject, "", h, m.Data)
-        if (err != null) { error(err) }               // sem a dlq não se larga a mensagem
+        if (err != null) { error(err) }
         answer = "+TERM"
     }
     _, err := c.pub(m.Reply, "", {}, answer#u8[])
     if (err != null) { error(err) }
 }
 
-// Pára de receber, espera pelas mensagens em curso e fecha.
 func (c: *Conn) Close() {
     if (c.closing) { return }
     c.closing = true

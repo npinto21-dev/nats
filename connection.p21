@@ -1,19 +1,4 @@
-package nats@0.1
-
-// nats — cliente NATS com JetStream (entrega garantida). Não depende da
-// framework: serve qualquer programa Pinto21.
-//
-//   bus := nats.Connect("nats://user:pass@host:4222")   // vários endereços: separados por vírgulas
-//   bus.Stream("ORDERS", ["orders.>"])                  // cria o stream, se não existir
-//   bus.Publish("orders.created", id, {}, data)         // só volta com o JetStream a confirmar
-//   bus.Subscribe("orders.created", "billing", 30000, 5, 8, handler)
-//   bus.Close()
-//
-// Publicar duas vezes o mesmo id dentro de 2 minutos dá uma só mensagem. Se a
-// ligação cair volta a ligar sozinho. tls:// (ou um servidor que o exija) usa
-// TLS verificado.
-//
-//   connection.p21 ligação e protocolo      jetstream.p21   streams, publicar e consumir
+package nats@0.2
 
 use p21.net
 use p21.tls
@@ -28,7 +13,7 @@ type Msg {
     Subject: string
     Reply: string
     Headers: map[string]string
-    Status: int                  // resposta de controlo do servidor (404, 408, 503...); 0 numa mensagem
+    Status: int
     Data: u8[]
 }
 
@@ -36,7 +21,7 @@ type waiter {
     done: bool
     m: Msg
     err: string
-    alarm: task[void]            // dorme até ao prazo; cancelá-la acorda quem espera
+    alarm: task[void]
 }
 
 type Conn {
@@ -52,8 +37,8 @@ type Conn {
     writing: bool
     inbox: string
     seq: int
-    waiting: map[string]*waiter  // pelo assunto da resposta, ou pelo número da subscrição
-    subs: map[string]string      // subscrições além da 1: número → assunto (refeitas ao voltar a ligar)
+    waiting: map[string]*waiter
+    subs: map[string]string
     reader: task[void]
     workers: task[void][]
     Log: func(string)
@@ -101,7 +86,6 @@ func parse_address(url: string) : address {
     return a
 }
 
-// Liga (erro se nenhum endereço responder) e fica a ler numa tarefa.
 func Connect(urls: string) : *Conn {
     c := new(Conn)
     c.urls = str.Split(urls, ",")
@@ -160,7 +144,7 @@ func (c: *Conn) handshake(a: address) {
     o.Set("headers", json.Bool(true))
     o.Set("no_responders", json.Bool(true))
     o.Set("lang", json.Str("pinto21"))
-    o.Set("version", json.Str("0.1"))
+    o.Set("version", json.Str("0.2"))
     o.Set("protocol", json.Int(1))
     if (a.pass != "") {
         o.Set("user", json.Str(a.user))
@@ -171,7 +155,7 @@ func (c: *Conn) handshake(a: address) {
     hello += "PING\r\n"
     _, werr := c.write(hello#u8[])
     if (werr != null) { error(werr) }
-    while (true) {                                   // o PONG confirma a autenticação
+    while (true) {
         l, err := c.line()
         if (err != null) { error(err) }
         if (l == "PONG") { break }
@@ -190,10 +174,7 @@ func (c: *Conn) drop() {
     for (_, w in c.waiting) { c.wake(w, "connection lost") }
 }
 
-// Há ligação ao servidor?
 func (c: *Conn) Ready() : bool { return c.connected and not c.closing }
-
-// ---- ler e escrever ------------------------------------------------------------------
 
 func (c: *Conn) write(data: u8[]) {
     if (c.secure) {
@@ -205,8 +186,6 @@ func (c: *Conn) write(data: u8[]) {
     if (e != null) { error(e) }
 }
 
-// Várias tarefas escrevem na mesma ligação: uma de cada vez, e o que se
-// juntar entretanto segue numa só escrita.
 func (c: *Conn) send(data: u8[]) {
     if (not c.connected) { error("nats: not connected", "nats") }
     c.out.push(data)
@@ -265,7 +244,6 @@ func (c: *Conn) take(n: int) : u8[] {
     return d
 }
 
-// "NATS/1.0 503\r\nNome: valor\r\n\r\n"
 func parse_headers(m: *Msg, b: u8[]) {
     lines := str.Split(b#string, "\r\n")
     first := str.Split(lines[0], " ")
@@ -294,8 +272,7 @@ func (c: *Conn) read_loop() {
             continue
         }
         hm := str.StartsWith(l, "HMSG ")
-        if (not hm and not str.StartsWith(l, "MSG ")) { continue }     // PONG, INFO, +OK
-        // MSG <assunto> <sid> [resposta] <bytes>  |  HMSG ... <bytes do cabeçalho> <total>
+        if (not hm and not str.StartsWith(l, "MSG ")) { continue }
         p := str.Split(l, " ")
         total, terr := str.ToInt(p[len(p) - 1])
         if (terr != null) { error(terr) }
@@ -313,7 +290,7 @@ func (c: *Conn) read_loop() {
         }
         m.Data = data
         key := m.Subject
-        if (p[2] != "1") { key = p[2] }        // JetStream: o assunto é o original, só a subscrição diz de quem é
+        if (p[2] != "1") { key = p[2] }
         if (c.waiting.has(key)) {
             w := c.waiting[key]
             w.m = m
@@ -322,7 +299,6 @@ func (c: *Conn) read_loop() {
     }
 }
 
-// Lê até fechar; se a ligação cair, volta a ligar (100 ms, a dobrar até 5 s).
 func (c: *Conn) run() {
     log := c.Log
     while (not c.closing) {
@@ -343,8 +319,6 @@ func (c: *Conn) run() {
         }
     }
 }
-
-// ---- pedido e resposta ------------------------------------------------------------------
 
 func (c: *Conn) wake(w: *waiter, err: string) {
     if (w.done) { return }
@@ -370,14 +344,13 @@ func (c: *Conn) pub(subject: string, reply: string, headers: map[string]string, 
     line := "PUB " + subject + " " + reply + $" %1\r\n", len(data)
     head : u8[] = []
     if (len(headers) > 0) {
-        head = header_block(headers)#u8[]          // o tamanho é em bytes
+        head = header_block(headers)#u8[]
         line = "HPUB " + subject + " " + reply + $" %1 %2\r\n", len(head), len(head) + len(data)
     }
     _, err := c.send(bytes.Join([line#u8[], head, data, "\r\n"#u8[]]))
     if (err != null) { error(err) }
 }
 
-// Publica e espera a resposta (erro kind "timeout" ou "nats").
 func (c: *Conn) Request(subject: string, headers: map[string]string, data: u8[], timeoutMs: int) : Msg {
     c.seq++
     inbox := $"%c.inbox.%c.seq"
@@ -386,12 +359,11 @@ func (c: *Conn) Request(subject: string, headers: map[string]string, data: u8[],
     return m
 }
 
-// Nova subscrição só para um consumidor. Devolve o número.
 func (c: *Conn) subscribe() : string {
     c.seq++
     sid := $"%1", c.seq + 1
     c.subs[sid] = $"%c.inbox-%sid"
-    c.send(("SUB " + c.subs[sid] + " " + sid + "\r\n")#u8[]) else { }     // sem ligação: segue quando voltar
+    c.send(("SUB " + c.subs[sid] + " " + sid + "\r\n")#u8[]) else { }
     return sid
 }
 
@@ -409,7 +381,7 @@ func (c: *Conn) ask(key: string, inbox: string, subject: string, headers: map[st
     *w = waiter{}
     free(w)
     if (not done) {
-        if (aerr != null) { error(aerr) }            // quem pediu foi cancelado
+        if (aerr != null) { error(aerr) }
         error($"nats: no answer on %subject", "timeout")
     }
     if (why != "") { error("nats: " + why, "nats") }
