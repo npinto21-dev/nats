@@ -246,21 +246,21 @@
     {
       "name": "ACK",
       "kind": "const",
-      "signature": "const ACK : int",
+      "signature": "const ACK := 0",
       "members": [],
       "topic": "subscribing"
     },
     {
       "name": "RETRY",
       "kind": "const",
-      "signature": "const RETRY : int",
+      "signature": "const RETRY := 1",
       "members": [],
       "topic": "subscribing"
     },
     {
       "name": "DROP",
       "kind": "const",
-      "signature": "const DROP : int",
+      "signature": "const DROP := 2",
       "members": [],
       "topic": "subscribing"
     }

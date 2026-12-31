@@ -193,9 +193,9 @@ bus.Subscribe("orders.*", "billing", 30000, 5, 8,
 ### ACK, RETRY, DROP
 
 ```p21
-const ACK : int
-const RETRY : int
-const DROP : int
+const ACK := 0
+const RETRY := 1
+const DROP := 2
 ```
 
 What a handler returns.
