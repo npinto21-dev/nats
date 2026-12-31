@@ -14,8 +14,27 @@ decides its replicas and retention.
 - `name` — the stream name, usually in capitals.
 - `subjects` — the subjects it stores.
 
+### Example: A subject without a stream
+
+JetStream only keeps the subjects of a stream. The others are refused.
+
 ```p21
-bus.Stream("ORDERS", ["orders.>"])
+use p21@npinto21-dev/nats@v0
+
+func main() {
+    bus := nats.Connect("nats://127.0.0.1:4222")
+    bus.Stream("DOC_STREAM", ["doc.stream.>"])
+    bus.Publish("doc.stream.created", "", {}, "pen"#u8[])
+    @"stored"
+    _, err := bus.Publish("doc.nowhere", "", {}, "pen"#u8[])
+    @err.kind
+    bus.Close()
+}
+```
+
+```output
+stored
+nats
 ```
 
 ## Conn.Publish
@@ -30,9 +49,37 @@ the 2 minutes.
 - `headers` — extra headers, or `{}`.
 - `data` — the body.
 
+### Example: Sending the same order twice
+
+The identifier is the same, so the second copy is discarded. It is safe to repeat after a failure.
+
 ```p21
-body := json.Object()
-body.Set("id", json.Int(1))
-_, err := bus.Publish("orders.created", "order-1", {}, json.Stringify(body)#u8[])
-if (err != null) { @"not confirmed: %1", err.message }
+use p21.async
+use p21.json
+use p21.time
+use p21@npinto21-dev/nats@v0
+
+func main() {
+    bus := nats.Connect("nats://127.0.0.1:4222")
+    bus.Stream("DOC_PUBLISH", ["doc.publish"])
+    bus.Subscribe("doc.publish", "doc-publish", 30000, 5, 1,
+        func(subject: string, headers: map[string]string, data: u8[], attempt: int) : int {
+            @"received %1", data#string
+            return nats.ACK
+        })
+
+    order := json.Object()
+    order.Set("id", json.Int(1))
+    id := $"order-%1", time.NowMs()
+    for (i := 0; i < 2; i++) {
+        _, err := bus.Publish("doc.publish", id, {}, json.Stringify(order)#u8[])
+        if (err != null) { @"not confirmed: %1", err.message }
+    }
+    async.Sleep(500)
+    bus.Close()
+}
+```
+
+```output
+received {"id":1}
 ```

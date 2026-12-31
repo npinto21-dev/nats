@@ -1,8 +1,0 @@
-use p21.json
-use p21l.nats
-
-func handle(subject: string, headers: map[string]string, data: u8[], attempt: int) : int { return nats.ACK }
-
-func example(bus: *nats.Conn) {
-{{code}}
-}

@@ -25,19 +25,28 @@ use p21@npinto21-dev/nats@v0
 
 func main() {
     bus := nats.Connect("nats://127.0.0.1:4222")
-    bus.Stream("ORDERS", ["orders.>"])
-    bus.Subscribe("orders.created", "billing", 30000, 5, 8,
+    bus.Stream("DOC_HELLO", ["doc.hello"])
+    bus.Subscribe("doc.hello", "doc-hello", 30000, 5, 8,
         func(subject: string, headers: map[string]string, data: u8[], attempt: int) : int {
             @"received %1", data#string
             return nats.ACK
         })
-    bus.Publish("orders.created", "order-1", {}, "{\"id\":1}"#u8[])
+    bus.Publish("doc.hello", "", {}, "{\"id\":1}"#u8[])
     async.Sleep(1000)
     bus.Close()
 }
 ```
 
+```output
+received {"id":1}
+```
+
 Errors have the kind `nats`, or `timeout` when the server does not answer in time.
+
+The examples of this documentation are complete. To try one, save it as `main.p21` in an empty folder and run
+`p21c mod tidy .` once. Then use the commands below it, or `p21c run main.p21` when there are none. A line that ends in `&` leaves the program running: wait for it to start before the next line, and
+stop it with `kill %1`.
+They expect a server on port 4222: `nats-server -js`.
 
 ## Connection
 
@@ -66,9 +75,26 @@ answers within 5 seconds.
 
 NKEY, JWT and client certificates are not supported.
 
+#### Example: An address that does not answer
+
+With several addresses, the ones that fail are skipped.
+
 ```p21
-other := nats.Connect("nats://a.example.com:4222,nats://b.example.com:4222")
-other.Close()
+use p21@npinto21-dev/nats@v0
+
+func main() {
+    bus := nats.Connect("nats://127.0.0.1:1,nats://127.0.0.1:4222")
+    @bus.Ready()
+    bus.Close()
+
+    _, err := nats.Connect("nats://127.0.0.1:1")
+    @err.kind
+}
+```
+
+```output
+true
+nats
 ```
 
 ### Conn
@@ -83,8 +109,23 @@ The connection.
 
 - `Log` — receives the text of each connection problem. It writes to standard error unless replaced.
 
+#### Example: Problems in the logs of the program
+
+Without this, they go to the error output.
+
 ```p21
-bus.Log = func(text: string) { @"broker: %text" }
+use p21@npinto21-dev/nats@v0
+
+func main() {
+    bus := nats.Connect("nats://127.0.0.1:4222")
+    bus.Log = func(text: string) { @"broker: %text" }
+    @"connected"
+    bus.Close()
+}
+```
+
+```output
+connected
 ```
 
 ### Conn.Ready
@@ -95,8 +136,27 @@ func (*Conn) Ready() : bool
 
 Tells whether the connection is up at this moment.
 
+#### Example: Saying that the broker is down
+
+`Ready` answers at once. It does not ask the server.
+
 ```p21
-if (not bus.Ready()) { @"reconnecting" }
+use p21@npinto21-dev/nats@v0
+
+func state(bus: *nats.Conn) : string {
+    if (bus.Ready()) { return "connected" }
+    return "reconnecting"
+}
+
+func main() {
+    bus := nats.Connect("nats://127.0.0.1:4222")
+    @state(bus)
+    bus.Close()
+}
+```
+
+```output
+connected
 ```
 
 ### Conn.Close
@@ -107,6 +167,37 @@ func (*Conn) Close()
 
 Stops receiving, waits for the handlers in progress and disconnects. A message that
 arrives meanwhile is returned to the server, for another replica.
+
+#### Example: Finishing what was started
+
+The handler takes half a second, and `Close` waits for it.
+
+```p21
+use p21.async
+use p21@npinto21-dev/nats@v0
+
+func main() {
+    bus := nats.Connect("nats://127.0.0.1:4222")
+    bus.Stream("DOC_CLOSE", ["doc.close"])
+    bus.Subscribe("doc.close", "doc-close", 30000, 5, 1,
+        func(subject: string, headers: map[string]string, data: u8[], attempt: int) : int {
+            @"starting"
+            async.Sleep(500)
+            @"finished"
+            return nats.ACK
+        })
+    bus.Publish("doc.close", "", {}, []#u8[])
+    async.Sleep(300)
+    bus.Close()
+    @"closed"
+}
+```
+
+```output
+starting
+finished
+closed
+```
 
 ## Streams and publishing
 
@@ -126,8 +217,27 @@ decides its replicas and retention.
 - `name` — the stream name, usually in capitals.
 - `subjects` — the subjects it stores.
 
+#### Example: A subject without a stream
+
+JetStream only keeps the subjects of a stream. The others are refused.
+
 ```p21
-bus.Stream("ORDERS", ["orders.>"])
+use p21@npinto21-dev/nats@v0
+
+func main() {
+    bus := nats.Connect("nats://127.0.0.1:4222")
+    bus.Stream("DOC_STREAM", ["doc.stream.>"])
+    bus.Publish("doc.stream.created", "", {}, "pen"#u8[])
+    @"stored"
+    _, err := bus.Publish("doc.nowhere", "", {}, "pen"#u8[])
+    @err.kind
+    bus.Close()
+}
+```
+
+```output
+stored
+nats
 ```
 
 ### Conn.Publish
@@ -146,11 +256,39 @@ the 2 minutes.
 - `headers` — extra headers, or `{}`.
 - `data` — the body.
 
+#### Example: Sending the same order twice
+
+The identifier is the same, so the second copy is discarded. It is safe to repeat after a failure.
+
 ```p21
-body := json.Object()
-body.Set("id", json.Int(1))
-_, err := bus.Publish("orders.created", "order-1", {}, json.Stringify(body)#u8[])
-if (err != null) { @"not confirmed: %1", err.message }
+use p21.async
+use p21.json
+use p21.time
+use p21@npinto21-dev/nats@v0
+
+func main() {
+    bus := nats.Connect("nats://127.0.0.1:4222")
+    bus.Stream("DOC_PUBLISH", ["doc.publish"])
+    bus.Subscribe("doc.publish", "doc-publish", 30000, 5, 1,
+        func(subject: string, headers: map[string]string, data: u8[], attempt: int) : int {
+            @"received %1", data#string
+            return nats.ACK
+        })
+
+    order := json.Object()
+    order.Set("id", json.Int(1))
+    id := $"order-%1", time.NowMs()
+    for (i := 0; i < 2; i++) {
+        _, err := bus.Publish("doc.publish", id, {}, json.Stringify(order)#u8[])
+        if (err != null) { @"not confirmed: %1", err.message }
+    }
+    async.Sleep(500)
+    bus.Close()
+}
+```
+
+```output
+received {"id":1}
 ```
 
 ## Receiving messages
@@ -180,14 +318,40 @@ once. A stream must already store the subject.
 - `workers` — how many messages to handle at the same time.
 - `h` — the handler. It receives the subject, the headers, the body and the delivery number, starting at 1, and returns `ACK`, `RETRY` or `DROP`. A panic counts as `RETRY`.
 
+#### Example: Two groups, the same messages
+
+`billing` and `stock` each receive every order. Inside a group, each message goes to only one.
+
 ```p21
-bus.Subscribe("orders.*", "billing", 30000, 5, 8,
-    func(subject: string, headers: map[string]string, data: u8[], attempt: int) : int {
-        order, err := json.Parse(data#string)
-        if (err != null) { return nats.DROP }
-        if (order.Get("id").Int() == 0) { return nats.RETRY }
-        return nats.ACK
-    })
+use p21.async
+use p21@npinto21-dev/nats@v0
+
+func receive(bus: *nats.Conn, group: string, count: *int) {
+    bus.Subscribe("doc.orders.*", group, 30000, 5, 1,
+        func(subject: string, headers: map[string]string, data: u8[], attempt: int) : int {
+            *count += 1
+            return nats.ACK
+        })
+}
+
+func main() {
+    bus := nats.Connect("nats://127.0.0.1:4222")
+    bus.Stream("DOC_ORDERS", ["doc.orders.>"])
+    billing := new(int)
+    stock := new(int)
+    receive(bus, "doc-billing", billing)
+    receive(bus, "doc-stock", stock)
+    for (i := 1; i <= 3; i++) { bus.Publish("doc.orders.created", "", {}, $"%i"#u8[]) }
+    async.Sleep(500)
+    @"billing %1, stock %2", *billing, *stock
+    bus.Close()
+    free(billing)
+    free(stock)
+}
+```
+
+```output
+billing 3, stock 3
 ```
 
 ### ACK, RETRY, DROP
@@ -205,6 +369,38 @@ What a handler returns.
 | `ACK` | 0 | the message was handled |
 | `RETRY` | 1 | deliver it again after 1, 2, 4... seconds, up to a minute |
 | `DROP` | 2 | do not repeat it; send it to the `dlq` |
+
+#### Example: One message for each answer
+
+The second is delivered again after a second. The third is never repeated.
+
+```p21
+use p21.async
+use p21@npinto21-dev/nats@v0
+
+func main() {
+    bus := nats.Connect("nats://127.0.0.1:4222")
+    bus.Stream("DOC_ANSWERS", ["doc.answers"])
+    bus.Subscribe("doc.answers", "doc-answers", 30000, 5, 1,
+        func(subject: string, headers: map[string]string, data: u8[], attempt: int) : int {
+            text := data#string
+            @"%text, delivery %attempt"
+            if (text == "busy" and attempt == 1) { return nats.RETRY }
+            if (text == "broken") { return nats.DROP }
+            return nats.ACK
+        })
+    for (text in ["good", "busy", "broken"]) { bus.Publish("doc.answers", "", {}, text#u8[]) }
+    async.Sleep(2000)
+    bus.Close()
+}
+```
+
+```output
+good, delivery 1
+busy, delivery 1
+broken, delivery 1
+busy, delivery 2
+```
 
 ## Request and reply
 
@@ -224,11 +420,24 @@ Publishes a message and waits for one answer.
 - `data` — the body.
 - `timeoutMs` — how long to wait. Then it fails with the kind `timeout`.
 
+#### Example: Asking when nobody is listening
+
+The server answers by itself with the status 503.
+
 ```p21
-m, err := bus.Request("prices.get", {}, "pen"#u8[], 1000)
-if (err != null) { error(err) }
-if (m.Status == 503) { error("nobody is listening", "unavailable") }
-@"%1", m.Data#string
+use p21@npinto21-dev/nats@v0
+
+func main() {
+    bus := nats.Connect("nats://127.0.0.1:4222")
+    m, err := bus.Request("doc.prices", {}, "pen"#u8[], 1000)
+    if (err != null) { error(err) }
+    if (m.Status == 503) { @"nobody knows the prices" } else { @m.Data#string }
+    bus.Close()
+}
+```
+
+```output
+nobody knows the prices
 ```
 
 ### Msg
@@ -250,6 +459,28 @@ An answer.
 - `Headers` — the headers, with names in lower case.
 - `Status` — 0 for a normal message, or a code from the server. 503 means that nobody listens on the subject.
 - `Data` — the body.
+
+#### Example: Asking the server about itself
+
+JetStream answers questions too, in JSON.
+
+```p21
+use p21.json
+use p21@npinto21-dev/nats@v0
+
+func main() {
+    bus := nats.Connect("nats://127.0.0.1:4222")
+    m := bus.Request("$JS.API.INFO", {}, []#u8[], 1000)
+    @m.Status
+    @json.Parse(m.Data#string).Get("type").Str()
+    bus.Close()
+}
+```
+
+```output
+0
+io.nats.jetstream.api.v1.account_info_response
+```
 
 ## Index
 

@@ -15,16 +15,25 @@ use p21@npinto21-dev/nats@v0
 
 func main() {
     bus := nats.Connect("nats://127.0.0.1:4222")
-    bus.Stream("ORDERS", ["orders.>"])
-    bus.Subscribe("orders.created", "billing", 30000, 5, 8,
+    bus.Stream("DOC_HELLO", ["doc.hello"])
+    bus.Subscribe("doc.hello", "doc-hello", 30000, 5, 8,
         func(subject: string, headers: map[string]string, data: u8[], attempt: int) : int {
             @"received %1", data#string
             return nats.ACK
         })
-    bus.Publish("orders.created", "order-1", {}, "{\"id\":1}"#u8[])
+    bus.Publish("doc.hello", "", {}, "{\"id\":1}"#u8[])
     async.Sleep(1000)
     bus.Close()
 }
 ```
 
+```output
+received {"id":1}
+```
+
 Errors have the kind `nats`, or `timeout` when the server does not answer in time.
+
+The examples of this documentation are complete. To try one, save it as `main.p21` in an empty folder and run
+`p21c mod tidy .` once. Then use the commands below it, or `p21c run main.p21` when there are none. A line that ends in `&` leaves the program running: wait for it to start before the next line, and
+stop it with `kill %1`.
+They expect a server on port 4222: `nats-server -js`.
